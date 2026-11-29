@@ -63,19 +63,28 @@ async function buscarEnGames(name) {
 function formatearJugadores(players) {
     if (!players || players.length === 0) return 'Ninguno';
 
-    return players.map(p => {
+    // Ordenar jugadores por equipo sin modificar el array original.
+    const jugadoresOrdenados = [...players].sort((a, b) => {
+        return (a.team ?? 0) - (b.team ?? 0);
+    });
+
+    let equipoActual = null;
+    let resultado = [];
+
+    for (const p of jugadoresOrdenados) {
         let raceEmoji = "";
+
         switch (p.race) {
             case 1: // hu
                 raceEmoji = "<:PurgaFeliz:959908470797242368>";
                 break;
-            case 2: //orc
+            case 2: // orc
                 raceEmoji = "<:Gromm:955765331337572374>";
                 break;
             case 4: // nelf
                 raceEmoji = "<:TrueJackson:1439319760834789478>";
                 break;
-            case 8: //und
+            case 8: // und
                 raceEmoji = "<:PurgaTriste:964600821553700954>";
                 break;
             case 32: // random
@@ -85,8 +94,21 @@ function formatearJugadores(players) {
                 raceEmoji = "<:WorldEdit:733005872871112716>";
         }
 
-        return `${raceEmoji} **${p.player}** (Equipo ${p.team + 1})`
-    }).join('\n');
+        // Agregar encabezado cuando cambia el equipo.
+        if (equipoActual !== p.team) {
+            equipoActual = p.team;
+
+            resultado.push(
+                `**Equipo ${equipoActual + 1}**`
+            );
+        }
+
+        resultado.push(
+            `${raceEmoji} **${p.player}**`
+        );
+    }
+
+    return resultado.join('\n');
 }
 
 function formatearJugadoresEnd(data) {
@@ -108,12 +130,57 @@ function formatearJugadoresEnd(data) {
     return returnBuild;
 }
 
+function formatearJugadoresQueue(players) {
+    if (!players || players.length === 0) return 'Ninguno';
+
+    return players.map(p => {
+        let raceEmoji = "";
+
+        switch (p.race) {
+            case 1:
+                raceEmoji = "<:PurgaFeliz:959908470797242368>";
+                break;
+            case 2:
+                raceEmoji = "<:Gromm:955765331337572374>";
+                break;
+            case 4:
+                raceEmoji = "<:TrueJackson:1439319760834789478>";
+                break;
+            case 8:
+                raceEmoji = "<:PurgaTriste:964600821553700954>";
+                break;
+            case 32:
+                raceEmoji = "<:Meeh:1246086253812646020>";
+                break;
+            default:
+                raceEmoji = "<:WorldEdit:733005872871112716>";
+        }
+
+        return `${raceEmoji} **${p.player}**`;
+    }).join('\n');
+}
+
 function obtenerNombreLobby(name) {
     if (name == null) return 'Nombre no encontrado';
 
     const noNumber = name.indexOf(" ");
     if (noNumber == -1) return "Ladder match"
     return name.slice(noNumber, name.length)
+}
+
+function obtenerTipoQueue(tipo) {
+    switch (tipo) {
+        case 1:
+            return "1v1";
+        case 2:
+            return "2v2";
+        case 3:
+            return "DotA";
+        case 5:
+            return "Melee"
+        default:
+            return "Desconocido";
+    }
 }
 
 async function verificarPartidas() {
@@ -131,94 +198,101 @@ async function verificarPartidas() {
         const clavesServidorActuales = new Set();
         const ahora = Date.now();
 
-        for (const [nombre, old] of jugadoresEnCola.entries()) {
-            old.refreshed = false;
-        }
+        // 1. Agrupar jugadores por tipo de Queue
+        const queuesAgrupadas = new Map();
 
         for (const jugador of playersQueue) {
-            const nombre = jugador.player;
             const tipo = jugador.game_type;
-            let raceEmoji;
-            if (!jugadoresEnCola.has(nombre)) {
-                switch (jugador.race) {
-                case 1: // hu
-                    raceEmoji = "<:PurgaFeliz:959908470797242368>";
-                    break;
-                case 2: //orc
-                    raceEmoji = "<:Gromm:955765331337572374>";
-                    break;
-                case 4: // nelf
-                    raceEmoji = "<:TrueJackson:1439319760834789478>";
-                    break;
-                case 8: //und
-                    raceEmoji = "<:PurgaTriste:964600821553700954>";
-                    break;
-                case 32: // random
-                    raceEmoji = "<:Meeh:1246086253812646020>";
-                    break;
-                default:
-                    raceEmoji = "<:WorldEdit:733005872871112716>";
+
+            if (!queuesAgrupadas.has(tipo)) {
+                queuesAgrupadas.set(tipo, []);
             }
 
-            let tipoValue;
-            switch (tipo) {
-                case 1:
-                    tipoValue = "1v1";
-                    break;
-                case 2:
-                    tipoValue = "2v2";
-                    break;
-                case 3:
-                    tipoValue = "DotA";
-                    break;
-                default:
-                    tipoValue = "Ni idea mi brother";
-            }
+            queuesAgrupadas.get(tipo).push(jugador);
+        }
+
+        // 2. Actualizar o crear un único mensaje por tipo de Queue
+        for (const [tipo, jugadores] of queuesAgrupadas.entries()) {
+            const tipoValue = obtenerTipoQueue(tipo);
+            const listaJugadores = formatearJugadoresQueue(jugadores);
 
             const embed = new EmbedBuilder()
-                .setTitle("Jugador esperando en la Daga")
-                .setColor('#0059ff') // Verde para activo
+                .setTitle(`⌛ Jugadores esperando - ${tipoValue}`)
+                .setColor('#0059ff')
                 .addFields(
-                    { name: '👥 Jugador', value: raceEmoji + nombre, inline: true },
-                    { name: '🏆 Modo', value: tipoValue, inline: true },
+                    {
+                        name: `👥 Jugadores (${jugadores.length})`,
+                        value: listaJugadores
+                    }
                 )
                 .setTimestamp();
-            try {
-                const nuevoMensaje = await canal.send({ embeds: [embed] });
 
-                jugadoresEnCola.set(nombre, {
-                    datos: jugador,
-                    messageId: nuevoMensaje.id,
-                    refreshed: true
-                });
-                console.log(`Mensaje creado para la cola de: ${nombre}`);
-            } catch (err) {
-                console.error('Error al enviar el nuevo mensaje a Discord:', err);
-            }
-            
-        } else {
-            jugadoresEnCola.set(nombre, {
-                    datos: jugador,
-                    messageId: jugadoresEnCola.get(nombre).messageId,
-                    refreshed: true
-                });
-        }
-        }
+            if (jugadoresEnCola.has(tipo)) {
+                const colaGuardada = jugadoresEnCola.get(tipo);
 
-        for (const [nombre, old] of jugadoresEnCola.entries()) {
-            try {
-                if (old.refreshed==false) {
-                    const msg = await canal.messages.fetch(old.messageId);
-                    await msg.delete();
-                    console.log(`Mensaje borrado para la cola de: ${nombre}`);
-                    jugadoresEnCola.delete(nombre);
+                try {
+                    const msg = await canal.messages.fetch(colaGuardada.messageId);
+                    await msg.edit({ embeds: [embed] });
+
+                    colaGuardada.refreshed = true;
+                } catch (err) {
+                    console.error(
+                        `Error al actualizar la cola ${tipoValue}:`,
+                        err.message
+                    );
+
+                    // Si el mensaje no existe, intentamos crear uno nuevo.
+                    try {
+                        const nuevoMensaje = await canal.send({ embeds: [embed] });
+
+                        jugadoresEnCola.set(tipo, {
+                            messageId: nuevoMensaje.id,
+                            refreshed: true
+                        });
+                    } catch (sendError) {
+                        console.error(
+                            `Error al crear el mensaje de cola ${tipoValue}:`,
+                            sendError.message
+                        );
+                    }
                 }
-                
-            } catch (err) {
-                console.error(
-                    `No se pudo eliminar el mensaje de la cola de ${nombre}:`,
-                    err.message
-                );
+            } else {
+                try {
+                    const nuevoMensaje = await canal.send({ embeds: [embed] });
+
+                    jugadoresEnCola.set(tipo, {
+                        messageId: nuevoMensaje.id,
+                        refreshed: true
+                    });
+
+                    console.log(`Mensaje creado para la cola ${tipoValue}`);
+                } catch (err) {
+                    console.error(
+                        `Error al enviar el mensaje de cola ${tipoValue}:`,
+                        err.message
+                    );
+                }
+            }
+        }
+
+        // 3. Eliminar mensajes de Queue que ya no tienen jugadores
+        for (const [tipo, colaGuardada] of jugadoresEnCola.entries()) {
+            if (!queuesAgrupadas.has(tipo)) {
+                try {
+                    const msg = await canal.messages.fetch(colaGuardada.messageId);
+                    await msg.delete();
+
+                    console.log(
+                        `Mensaje eliminado para la cola ${obtenerTipoQueue(tipo)}`
+                    );
+                } catch (err) {
+                    console.error(
+                        `No se pudo eliminar el mensaje de cola ${obtenerTipoQueue(tipo)}:`,
+                        err.message
+                    );
+                } finally {
+                    jugadoresEnCola.delete(tipo);
+                }
             }
         }
 
@@ -347,7 +421,7 @@ async function verificarPartidas() {
             }
 
             // 4. Limpieza: Si ya pasó 1 hora (3,600,000 ms) desde que finalizó, borramos el mensaje
-            if (partidaGuardada.finalizada && (ahora - partidaGuardada.tiempoFinalizacion >= 1800000)) {
+            if (partidaGuardada.finalizada && (ahora - partidaGuardada.tiempoFinalizacion >= 3600000)) {
                 try {
                     const msg = await canal.messages.fetch(partidaGuardada.messageId);
                     await msg.delete();
