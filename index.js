@@ -24,6 +24,7 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBit
  */
 const partidasActivas = new Map();
 const jugadoresEnCola = new Map();
+let verificandoPartidas = false;
 
 client.once('clientReady', () => {
     console.log(`Bot listo y conectado como: ${client.user.tag}`);
@@ -176,6 +177,8 @@ function obtenerTipoQueue(tipo) {
             return "2v2";
         case 3:
             return "DotA";
+        case 4:
+            return "3v3"
         case 5:
             return "Melee"
         default:
@@ -184,6 +187,10 @@ function obtenerTipoQueue(tipo) {
 }
 
 async function verificarPartidas() {
+    // Evita que dos ciclos se ejecuten simultáneamente.
+    if (verificandoPartidas) return;
+    verificandoPartidas = true;
+
     try {
         const canal = await client.channels.fetch(CANAL_ID);
         if (!canal) return console.error('No se pudo encontrar el canal especificado.');
@@ -198,11 +205,11 @@ async function verificarPartidas() {
         const clavesServidorActuales = new Set();
         const ahora = Date.now();
 
-        // 1. Agrupar jugadores por tipo de Queue
+        // 1. Agrupar jugadores por tipo de Queue.
         const queuesAgrupadas = new Map();
 
         for (const jugador of playersQueue) {
-            const tipo = jugador.game_type;
+            const tipo = Number(jugador.game_type);
 
             if (!queuesAgrupadas.has(tipo)) {
                 queuesAgrupadas.set(tipo, []);
@@ -211,7 +218,55 @@ async function verificarPartidas() {
             queuesAgrupadas.get(tipo).push(jugador);
         }
 
-        // 2. Actualizar o crear un único mensaje por tipo de Queue
+        // 2. Reconstruir el registro de mensajes desde Discord.
+        // Así no se crean mensajes nuevos al reiniciar el bot.
+        jugadoresEnCola.clear();
+
+        const tiposQueue = {
+            '1v1': 1,
+            '2v2': 2,
+            'DotA': 3,
+            '3v3': 4,
+            'Melee': 5
+        };
+
+        const mensajesRecientes = await canal.messages.fetch({ limit: 100 });
+
+        // Discord devuelve los mensajes más recientes primero.
+        for (const mensaje of mensajesRecientes.values()) {
+            if (mensaje.author.id !== client.user.id) continue;
+
+            const titulo = mensaje.embeds[0]?.title;
+            const prefijo = '⌛ Jugadores esperando - ';
+
+            if (!titulo || !titulo.startsWith(prefijo)) continue;
+
+            const nombreTipo = titulo.slice(prefijo.length);
+            const tipo = tiposQueue[nombreTipo];
+
+            if (tipo === undefined) continue;
+
+            if (!jugadoresEnCola.has(tipo)) {
+                // Conservamos el mensaje más reciente de cada cola.
+                jugadoresEnCola.set(tipo, {
+                    messageId: mensaje.id
+                });
+            } else {
+                // Si quedaron duplicados de ejecuciones anteriores,
+                // eliminamos el mensaje más antiguo.
+                try {
+                    await mensaje.delete();
+                    console.log(`Mensaje duplicado eliminado para la cola ${nombreTipo}`);
+                } catch (error) {
+                    console.error(
+                        `No se pudo eliminar un mensaje duplicado de ${nombreTipo}:`,
+                        error.message
+                    );
+                }
+            }
+        }
+
+        // 3. Actualizar o crear un único mensaje por tipo de Queue.
         for (const [tipo, jugadores] of queuesAgrupadas.entries()) {
             const tipoValue = obtenerTipoQueue(tipo);
             const listaJugadores = formatearJugadoresQueue(jugadores);
@@ -219,40 +274,38 @@ async function verificarPartidas() {
             const embed = new EmbedBuilder()
                 .setTitle(`⌛ Jugadores esperando - ${tipoValue}`)
                 .setColor('#0059ff')
-                .addFields(
-                    {
-                        name: `👥 Jugadores (${jugadores.length})`,
-                        value: listaJugadores
-                    }
-                )
+                .addFields({
+                    name: `👥 Jugadores (${jugadores.length})`,
+                    value: listaJugadores
+                })
                 .setTimestamp();
 
-            if (jugadoresEnCola.has(tipo)) {
-                const colaGuardada = jugadoresEnCola.get(tipo);
+            const colaGuardada = jugadoresEnCola.get(tipo);
 
+            if (colaGuardada) {
                 try {
-                    const msg = await canal.messages.fetch(colaGuardada.messageId);
-                    await msg.edit({ embeds: [embed] });
-
-                    colaGuardada.refreshed = true;
-                } catch (err) {
-                    console.error(
-                        `Error al actualizar la cola ${tipoValue}:`,
-                        err.message
-                    );
-
-                    // Si el mensaje no existe, intentamos crear uno nuevo.
-                    try {
-                        const nuevoMensaje = await canal.send({ embeds: [embed] });
-
-                        jugadoresEnCola.set(tipo, {
-                            messageId: nuevoMensaje.id,
-                            refreshed: true
-                        });
-                    } catch (sendError) {
+                    const mensaje = await canal.messages.fetch(colaGuardada.messageId);
+                    await mensaje.edit({ embeds: [embed] });
+                } catch (error) {
+                    // Solo creamos un reemplazo si Discord confirma que
+                    // el mensaje original ya no existe (Unknown Message: 10008).
+                    if (error.code === 10008) {
+                        try {
+                            const nuevoMensaje = await canal.send({ embeds: [embed] });
+                            jugadoresEnCola.set(tipo, {
+                                messageId: nuevoMensaje.id
+                            });
+                            console.log(`Mensaje recreado para la cola ${tipoValue}`);
+                        } catch (sendError) {
+                            console.error(
+                                `No se pudo recrear la cola ${tipoValue}:`,
+                                sendError.message
+                            );
+                        }
+                    } else {
                         console.error(
-                            `Error al crear el mensaje de cola ${tipoValue}:`,
-                            sendError.message
+                            `Error al actualizar la cola ${tipoValue}:`,
+                            error.message
                         );
                     }
                 }
@@ -261,34 +314,33 @@ async function verificarPartidas() {
                     const nuevoMensaje = await canal.send({ embeds: [embed] });
 
                     jugadoresEnCola.set(tipo, {
-                        messageId: nuevoMensaje.id,
-                        refreshed: true
+                        messageId: nuevoMensaje.id
                     });
 
                     console.log(`Mensaje creado para la cola ${tipoValue}`);
-                } catch (err) {
+                } catch (error) {
                     console.error(
-                        `Error al enviar el mensaje de cola ${tipoValue}:`,
-                        err.message
+                        `Error al crear el mensaje de cola ${tipoValue}:`,
+                        error.message
                     );
                 }
             }
         }
 
-        // 3. Eliminar mensajes de Queue que ya no tienen jugadores
+        // 4. Eliminar los mensajes de colas que ya no tienen jugadores.
         for (const [tipo, colaGuardada] of jugadoresEnCola.entries()) {
             if (!queuesAgrupadas.has(tipo)) {
                 try {
-                    const msg = await canal.messages.fetch(colaGuardada.messageId);
-                    await msg.delete();
+                    const mensaje = await canal.messages.fetch(colaGuardada.messageId);
+                    await mensaje.delete();
 
                     console.log(
                         `Mensaje eliminado para la cola ${obtenerTipoQueue(tipo)}`
                     );
-                } catch (err) {
+                } catch (error) {
                     console.error(
                         `No se pudo eliminar el mensaje de cola ${obtenerTipoQueue(tipo)}:`,
-                        err.message
+                        error.message
                     );
                 } finally {
                     jugadoresEnCola.delete(tipo);
@@ -437,6 +489,8 @@ async function verificarPartidas() {
 
     } catch (error) {
         console.error('Error general en el ciclo de verificación:', error.message);
+    } finally {
+        verificandoPartidas = false;
     }
 }
 
