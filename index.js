@@ -181,6 +181,8 @@ function obtenerTipoQueue(tipo) {
             return "3v3"
         case 5:
             return "Melee"
+        case 6:
+            return "Survival Chaos"
         default:
             return "Desconocido";
     }
@@ -227,7 +229,8 @@ async function verificarPartidas() {
             '2v2': 2,
             'DotA': 3,
             '3v3': 4,
-            'Melee': 5
+            'Melee': 5,
+            'Survival Chaos': 6
         };
 
         const mensajesRecientes = await canal.messages.fetch({ limit: 100 });
